@@ -607,7 +607,8 @@ void Window::showShop()
             const auto cost = level == 0 ? QString::number(card.price) : level < maxCardLevel &&
                 (card.effect == Effect::Strike || card.effect == Effect::Heal) ? QString::number(upgradePrice(card, level)) : "—";
             addRow(t, {card.name, level ? QString("Level %1").arg(level) : "Locked", factions[card.faction],
-                      effectName(card.effect), QString::number(actual.length), QString::number(actual.power),
+                      effectName(card.effect), occupiesLane(card.effect) ? QString::number(actual.length) : "—",
+                      QString::number(actual.power),
                       QString::number(actual.damage), cost}, card.id);
             t->item(t->rowCount() - 1, 0)->setIcon(QIcon(cardArt(card.art, card.faction, QSize(30, 30))));
             if (card.id == previous) t->selectRow(t->rowCount() - 1);

@@ -12,6 +12,7 @@
 #include <QPainter>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QShortcut>
 #include <QStyle>
 
 namespace relay {
@@ -258,6 +259,9 @@ Arena::Arena(Match &match, std::function<void()> changed, std::function<void()> 
     connect(spell_, &QPushButton::clicked, this, [this] { playSpell(); });
     connect(pass_, &QPushButton::clicked, this, [this] { if (match_.pass()) changed_(); });
     connect(hit_, &QPushButton::clicked, this, [this] { if (strike) strike(meter_->value()); });
+    strikeKey_ = new QShortcut(QKeySequence(Qt::Key_Space), this);
+    strikeKey_->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(strikeKey_, &QShortcut::activated, hit_, &QPushButton::click);
     render();
 }
 
@@ -333,6 +337,7 @@ void Arena::render(bool handsChanged)
     meter_->setVisible(striking);
     hit_->setVisible(striking);
     hit_->setEnabled(striking && !match_.side(match_.strikePlayer()).fighter.computer);
+    strikeKey_->setEnabled(hit_->isEnabled() && striking);
     spell_->setVisible(handsActive);
     pass_->setVisible(handsActive);
     pass_->setEnabled(handsActive && match_.legalMoves().empty());
@@ -399,8 +404,11 @@ void Arena::render(bool handsChanged)
             button->setCheckable(active);
             button->setMinimumHeight(64);
             const bool hidden = side.hidden || side.fighter.computer;
+            const auto span = occupiesLane(card.effect)
+                ? (card.length == 1 ? QString("1 block") : QString("%1 blocks").arg(card.length))
+                : QString("Instant");
             button->setText(hidden ? QString("Card %1").arg(i + 1) :
-                                     QString("%1\n%2 · %3 cells").arg(card.name, effectName(card.effect)).arg(card.length));
+                                     QString("%1\n%2 · %3").arg(card.name, effectName(card.effect), span));
             if (!hidden) {
                 button->setIcon(QIcon(cardArt(card.art, card.faction, QSize(40, 40))));
                 button->setIconSize(QSize(40, 40));
@@ -427,7 +435,6 @@ void Arena::keyPressEvent(QKeyEvent *event)
 {
     const int index = event->key() - Qt::Key_1;
     if (index >= 0 && index < int(handButtons_.size())) choose(index);
-    else if (event->key() == Qt::Key_Space && hit_->isVisible() && hit_->isEnabled()) hit_->click();
     else QWidget::keyPressEvent(event);
 }
 }

@@ -12,6 +12,7 @@ class QHBoxLayout;
 class QProgressBar;
 class QPushButton;
 class QKeyEvent;
+class QShortcut;
 
 namespace relay {
 QColor factionColor(int faction);
@@ -32,6 +33,7 @@ private:
     QLabel *banner_, *detail_, *status_;
     QPushButton *spell_, *pass_, *hit_;
     QProgressBar *meter_;
+    QShortcut *strikeKey_;
     int selected_ = -1;
     std::array<QLabel *, 2> stats_;
     std::array<QProgressBar *, 2> health_;
