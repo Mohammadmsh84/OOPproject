@@ -2,13 +2,16 @@
 #include "window.hpp"
 
 #include <QApplication>
+#include <QCryptographicHash>
 #include <QDialog>
+#include <QEnterEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QSet>
 #include <QSpinBox>
 #include <QTableWidget>
 #include <QTemporaryDir>
@@ -57,6 +60,70 @@ int solve(QWidget *widget)
     throw std::runtime_error("CAPTCHA field is unavailable");
 }
 
+void checkMedia()
+{
+    QSet<QByteArray> sounds;
+    QSet<QByteArray> faces;
+    for (const auto &card : relay::initialCards()) {
+        const auto wave = relay::Audio::cardWave(card);
+        require(wave.startsWith("RIFF") && wave.mid(8, 4) == "WAVE" && wave.size() > 9000,
+                "Each effect must contain a playable PCM wave");
+        sounds.insert(QCryptographicHash::hash(wave, QCryptographicHash::Sha256));
+        const auto image = relay::cardArt(card);
+        require(!image.isNull() && image.width() >= 200, "Card portrait missing from Qt resources");
+        const auto pixels = image.toImage().convertToFormat(QImage::Format_RGB32);
+        const QByteArrayView data(reinterpret_cast<const char *>(pixels.constBits()), pixels.sizeInBytes());
+        faces.insert(QCryptographicHash::hash(data, QCryptographicHash::Sha256));
+    }
+    require(sounds.size() == 34 && faces.size() == 34, "Default cards have individual sounds and portraits");
+}
+
+void enter(QWidget *widget)
+{
+    const QPoint point = widget->rect().center();
+    QEnterEvent event(point, widget->mapTo(widget->window(), point), widget->mapToGlobal(point));
+    QApplication::sendEvent(widget, &event);
+}
+
+void checkHiddenHand()
+{
+    const auto cards = relay::initialCards();
+    relay::Match match({"Pilot", 0, 100, cards, false}, {"CPU", 1, 100, cards, true}, false, true, 37);
+    relay::Arena arena(match, [] {}, [] {});
+    arena.resize(900, 690);
+    arena.show();
+    QApplication::processEvents();
+    const auto *title = arena.findChild<QLabel *>("abilityName");
+    const auto buttons = arena.findChildren<QPushButton *>("handCard");
+    require(buttons.size() == 10, "A solo duel starts with two hands");
+    enter(buttons[0]);
+    const auto visible = title->text();
+    for (int i = 5; i < 10; ++i) {
+        enter(buttons[i]);
+        require(title->text() == visible && buttons[i]->accessibleName() == QString("Card %1").arg(i - 4),
+                "Computer hand stays hidden on hover and in accessibility text");
+    }
+}
+
+bool placeAttack(QWidget *arena, const QList<QPushButton *> &cells, int start)
+{
+    for (auto *card : arena->findChildren<QPushButton *>("handCard")) {
+        if (!card->isVisible() || !card->isCheckable() || !card->text().endsWith("\nAttack")) continue;
+        const int offset = card->y() < cells.first()->y() ? 0 : relay::laneSize;
+        card->click();
+        for (int j = 0; j < relay::laneSize; ++j) {
+            auto *cell = cells[offset + (start + j) % relay::laneSize];
+            if (cell->property("cellState") != "empty") continue;
+            cell->click();
+            if (cell->property("cellState") != "empty") {
+                QApplication::processEvents();
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 void run(relay::Store &store)
 {
     const relay::Captcha known{"1 + 1 = ?", 2};
@@ -76,6 +143,7 @@ void run(relay::Store &store)
     require(store.players().size() == 2, "Qt registration persists a player");
     const auto player = store.login("pilot", "Pilot!73");
     require(player.deck.size() == 20, "Qt registration adds the starter deck");
+    if (!screenshot.isEmpty()) require(window.grab().save(screenshot + "/menu.png"), "Write menu screenshot");
     click(&window, "Match history");
     auto *table = window.centralWidget()->findChild<QTableWidget *>();
     require(table && table->rowCount() == 0, "Qt history handles an empty account");
@@ -83,8 +151,15 @@ void run(relay::Store &store)
     click(&window, "Cards & shop");
     table = window.centralWidget()->findChild<QTableWidget *>();
     require(table && table->rowCount() >= 30, "Qt shop lists normal and special cards");
+    table->selectRow(2);
+    QApplication::processEvents();
+    click(&window, "Preview card sound");
+    if (!screenshot.isEmpty()) require(window.grab().save(screenshot + "/shop.png"), "Write shop screenshot");
     click(&window, "Back");
     click(&window, "Play");
+    click(&window, "Solo campaign");
+    if (!screenshot.isEmpty()) require(window.grab().save(screenshot + "/campaign.png"), "Write campaign screenshot");
+    click(&window, "Back");
 
     bool setupAccepted = false;
     bool walletError = false;
@@ -123,20 +198,43 @@ void run(relay::Store &store)
     auto cards = arena->findChildren<QPushButton *>("handCard");
     cards.removeIf([](QPushButton *card) { return !card->isVisible(); });
     require(cards.size() == 10, "Both Qt hands have five visible cards");
-    bool placed = false;
+    auto *dock = arena->findChild<QFrame *>("abilityDock");
+    auto *title = arena->findChild<QLabel *>("abilityName");
+    auto *detail = arena->findChild<QLabel *>("abilityText");
+    require(dock && title && detail, "Ability panel is available");
     for (auto *card : cards) {
-        if (!card->isCheckable() || !card->text().contains("Attack")) continue;
-        const int first = cards.indexOf(card) < 5 ? 0 : 21;
-        card->click();
-        for (int i = first; i < first + 17; ++i) {
-            if (cells[i]->property("cellState") != "empty") continue;
-            cells[i]->click();
-            if (cells[i]->property("cellState") != "empty") { placed = true; break; }
-        }
-        if (placed) break;
+        enter(card);
+        require(title->text().startsWith(card->text().section('\n', 0, 0)) && !detail->text().isEmpty(),
+                "Hover describes each unplayed card");
+        require(!card->geometry().intersects(dock->geometry()) && card->toolTip().isEmpty(),
+                "Ability text stays outside the card rows");
+        QEvent leave(QEvent::Leave);
+        QApplication::sendEvent(card, &leave);
     }
-    require(placed, "Qt placement updates lane cells");
-    QApplication::processEvents();
+    const auto restingTitle = title->text();
+    enter(cells.first());
+    require(title->text() == restingTitle && cells.first()->toolTip().isEmpty(), "Lane cells have no hover popover");
+    require(placeAttack(arena, cells, 1), "Qt placement updates lane cells");
+    require(placeAttack(arena, cells, 3), "Second player can respond");
+    for (auto *cell : cells) {
+        if (cell->property("cellState") == "allied" || cell->property("cellState") == "opposing") {
+            const auto prior = title->text();
+            enter(cell);
+            require(title->text() == prior && cell->toolTip().isEmpty(), "Played card stays click-only");
+            cell->click();
+            require(title->text().startsWith("Lane"), "Placed card can still be inspected by clicking");
+            break;
+        }
+    }
+    for (int start : {9, 14, 16, 7}) {
+        if (!placeAttack(arena, cells, start)) break;
+    }
+    for (auto *card : arena->findChildren<QPushButton *>("handCard")) {
+        if (card->isVisible() && card->isCheckable() && card->text().contains("Attack")) {
+            enter(card);
+            if (detail->text().contains("affinity")) break;
+        }
+    }
     if (!screenshot.isEmpty()) require(window.grab().save(screenshot + "/battle.png"), "Write battle screenshot");
 
     QTimer closer;
@@ -161,6 +259,8 @@ int main(int argc, char **argv)
     QCoreApplication::setOrganizationName("CircuitRelaySmoke");
     QCoreApplication::setApplicationName("CircuitRelaySmoke");
     try {
+        checkMedia();
+        checkHiddenHand();
         relay::Store store(tmp.filePath("players.json"));
         run(store);
         std::cout << "Qt registration, history, shop, wager and placement passed\n";

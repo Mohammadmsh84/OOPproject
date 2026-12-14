@@ -6,10 +6,10 @@
 #include <QGridLayout>
 #include <QKeyEvent>
 #include <QLabel>
-#include <QLinearGradient>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QShortcut>
@@ -19,10 +19,155 @@ namespace relay {
 namespace {
 const auto cardMime = "application/x-circuit-relay-card";
 
+void fontSize(QPainter &p, int size, bool bold = true)
+{
+    QFont font = p.font();
+    font.setPixelSize(size);
+    font.setBold(bold);
+    p.setFont(font);
+}
+
+void drawCaption(QPainter &p, const QRect &box, const QString &text, const QColor &color)
+{
+    p.setPen(color);
+    p.drawText(box, Qt::AlignVCenter | Qt::AlignLeft, p.fontMetrics().elidedText(text, Qt::ElideRight, box.width()));
+}
+
+class PlayerPanel : public QWidget {
+public:
+    PlayerPanel(const Match &game, int index) : game_(game), index_(index)
+    {
+        setMinimumWidth(166);
+        setMaximumWidth(260);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        const auto &side = game_.side(index_);
+        const bool active = game_.phase() == Phase::Placement && game_.turn() == index_;
+        const bool boss = game_.boss() && index_ == 1;
+        const QColor accent = index_ ? "#ff65a6" : "#51eee5";
+        QPainter p(this);
+        p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+        QPainterPath frame;
+        frame.addRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 10, 10);
+        p.setClipPath(frame);
+        p.fillRect(rect(), QColor("#101326"));
+        cover(p, QRectF(0, 0, width(), height() * .82), heroArt(side.fighter.faction, boss));
+        QLinearGradient shade(0, 0, 0, height());
+        shade.setColorAt(.1, QColor(7, 9, 21, 28));
+        shade.setColorAt(.48, QColor(7, 9, 21, 160));
+        shade.setColorAt(.82, QColor(7, 9, 21));
+        p.fillRect(rect(), shade);
+
+        const int base = height() - 13;
+        const int w = width() - 24;
+        fontSize(p, 11);
+        p.fillRect(QRect(0, 0, 40, 23), accent);
+        drawCaption(p, {10, 0, 29, 23}, index_ ? "P2" : "P1", QColor("#0a0c1a"));
+        drawCaption(p, {12, base - 86, w, 16}, boss ? "BOSS" : factions[side.fighter.faction].toUpper(), accent);
+        fontSize(p, 17);
+        drawCaption(p, {12, base - 69, w, 22}, side.fighter.name, Qt::white);
+        fontSize(p, 11);
+        drawCaption(p, {12, base - 45, w, 15}, QString("%1 / %2 HP").arg(side.hp).arg(side.fighter.maxHealth), Qt::white);
+        p.fillRect(12, base - 26, w, 5, QColor("#343655"));
+        p.fillRect(12, base - 26, w * side.hp / side.fighter.maxHealth, 5, accent);
+        const auto stats = QString("%1 DMG    /    %2 PLAYS").arg(game_.projectedDamage(index_)).arg(turnsPerRound - side.plays);
+        drawCaption(p, {12, base - 15, w, 17}, stats, QColor("#d3dcf2"));
+        p.setClipping(false);
+        p.setPen(QPen(active ? accent : QColor("#454366"), active ? 2 : 1));
+        p.drawPath(frame);
+    }
+private:
+    const Match &game_;
+    int index_;
+};
+
 class HandButton : public QPushButton {
 public:
-    explicit HandButton(int index, bool draggable) : index_(index), draggable_(draggable) {}
+    HandButton(const Card &card, int index, bool active, bool hidden, int faction)
+        : card_(card), index_(index), hidden_(hidden), affinity_(card.faction == faction)
+    {
+        setObjectName("handCard");
+        setCheckable(active);
+        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+        setMinimumSize(76, 130);
+        setCursor(active ? Qt::PointingHandCursor : Qt::ArrowCursor);
+        setText(hidden ? QString("Card %1").arg(index + 1) : card.name + "\n" + effectName(card.effect));
+        setAccessibleName(hidden ? text() : card.name + " " + handDescription(card, faction));
+    }
+
+    std::function<void(bool)> hover;
+
 protected:
+    void enterEvent(QEnterEvent *e) override
+    {
+        QPushButton::enterEvent(e);
+        if (hover) hover(true);
+        update();
+    }
+    void leaveEvent(QEvent *e) override
+    {
+        QPushButton::leaveEvent(e);
+        if (hover) hover(false);
+        update();
+    }
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+        const QColor accent = hidden_ ? QColor("#886fe6") : factionColor(card_.faction);
+        const int w = width(), h = height();
+        QPainterPath frame;
+        frame.addRoundedRect(QRectF(rect()).adjusted(1.5, 1.5, -1.5, -1.5), 10, 10);
+        p.setClipPath(frame);
+        p.fillRect(rect(), QColor("#0f1023"));
+        if (hidden_) {
+            p.setPen(QPen(QColor("#302c58"), 1));
+            for (int i = -h; i < w; i += 13) p.drawLine(i, h, i + h, 0);
+            p.drawPixmap((w - 50) / 2, (h - 50) / 2, relayMark(50));
+        } else {
+            cover(p, QRectF(0, 0, w, h - 26), cardArt(card_));
+            QLinearGradient fade(0, h * 0.27, 0, h - 7);
+            fade.setColorAt(0, QColor(4, 5, 17, 0));
+            fade.setColorAt(.53, QColor(5, 8, 24, 155));
+            fade.setColorAt(.82, QColor(6, 8, 22, 249));
+            fade.setColorAt(1, QColor("#090a1b"));
+            p.fillRect(rect(), fade);
+            const bool attack = card_.effect == Effect::Strike;
+            const auto corner = attack ? QString::number(card_.power) : card_.effect == Effect::Heal ? "+" :
+                                card_.effect == Effect::Shield ? "S" : "FX";
+            fontSize(p, 12);
+            p.setPen(Qt::NoPen);
+            p.setBrush(accent);
+            p.drawPolygon(QPolygonF{{0, 0}, {39, 0}, {32, 24}, {0, 24}});
+            p.setPen(QColor("#090d19"));
+            p.drawText(QRect(0, 0, 33, 24), Qt::AlignCenter, corner);
+            if (isCheckable()) {
+                p.fillRect(w - 26, 6, 20, 20, QColor(4, 7, 18, 194));
+                p.setPen(Qt::white);
+                p.drawText(QRect(w - 26, 6, 20, 20), Qt::AlignCenter, QString::number(index_ + 1));
+            }
+            fontSize(p, w > 155 ? 17 : 13);
+            drawCaption(p, {10, h - 53, w - 19, 22}, card_.name, Qt::white);
+            fontSize(p, w >= 145 ? 11 : 10);
+            const QString tiles = QString("%1 BLK").arg(card_.length);
+            QString stats = effectName(card_.effect).toUpper();
+            if (attack) stats = QString("%1 DMG  /  %2").arg(card_.damage + (affinity_ ? 4 : 0)).arg(tiles);
+            else if (card_.effect == Effect::Heal) stats = QString("+%1 HP  /  %2").arg(card_.damage).arg(tiles);
+            else if (card_.effect == Effect::Shield) stats = "SHIELD  /  " + tiles;
+            drawCaption(p, {10, h - 30, w - 19, 18}, stats, accent);
+        }
+        p.setClipping(false);
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(isChecked() ? QColor("#ffffff") : underMouse() ? accent.lighter(140) : accent.darker(146),
+                      isChecked() ? 3 : underMouse() ? 2.5 : 1.2));
+        p.drawPath(frame);
+        if (isChecked() || underMouse()) p.fillRect(15, h - 4, w - 30, 3, accent);
+    }
+
     void mousePressEvent(QMouseEvent *e) override
     {
         origin_ = e->position().toPoint();
@@ -30,19 +175,21 @@ protected:
     }
     void mouseMoveEvent(QMouseEvent *e) override
     {
-        if (!draggable_ || !(e->buttons() & Qt::LeftButton) ||
+        if (!isCheckable() || !(e->buttons() & Qt::LeftButton) ||
             (e->position().toPoint() - origin_).manhattanLength() < QApplication::startDragDistance()) return;
         auto *payload = new QMimeData;
         payload->setData(cardMime, QByteArray::number(index_));
         QDrag drag(this);
         drag.setMimeData(payload);
-        drag.setPixmap(grab().scaled(110, 75, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        drag.setPixmap(grab().scaled(110, 125, Qt::KeepAspectRatio, Qt::SmoothTransformation));
         setDown(false);
         drag.exec(Qt::CopyAction);
     }
+
 private:
+    Card card_;
     int index_;
-    bool draggable_;
+    bool hidden_, affinity_;
     QPoint origin_;
 };
 
@@ -65,126 +212,28 @@ protected:
 private:
     std::function<void(int)> drop_;
 };
-
-void clearCards(QHBoxLayout *layout)
-{
-    while (auto *item = layout->takeAt(0)) {
-        if (auto *widget = item->widget()) {
-            widget->hide();
-            widget->deleteLater();
-        }
-        delete item;
-    }
-}
-}
-
-QColor factionColor(int faction)
-{
-    static const std::array<QColor, 4> colors{QColor("#f5b96e"), QColor("#61e3de"), QColor("#f18e9f"), QColor("#a6afff")};
-    return colors.at(faction);
-}
-
-QPixmap cardArt(int motif, int faction, QSize size)
-{
-    QPixmap art(size);
-    art.fill(Qt::transparent);
-    QPainter p(&art);
-    p.setRenderHint(QPainter::Antialiasing);
-    p.translate(size.width() / 2., size.height() / 2.);
-    const qreal unit = qMin(size.width(), size.height()) / 100.;
-    p.scale(unit, unit);
-    const QColor accent = factionColor(faction);
-    QColor glow = accent;
-    glow.setAlpha(40);
-    p.setPen(QPen(accent.darker(165), 1.0));
-    p.setBrush(glow);
-    p.drawRoundedRect(QRectF(-41, -41, 82, 82), 15, 15);
-    p.setPen(QPen(accent, 3.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    p.setBrush(Qt::NoBrush);
-    switch (motif) {
-    case 0:
-        p.drawPolygon(QPolygonF{{0, -28}, {29, 0}, {0, 28}, {-29, 0}});
-        p.drawEllipse(QPointF(0, 0), 11, 11);
-        break;
-    case 1:
-        for (int i = -1; i < 2; ++i) p.drawLine(QPointF(-25, 16 + i * 12), QPointF(25, -16 + i * 12));
-        break;
-    case 2:
-        p.drawPolygon(QPolygonF{{0, -29}, {28, -10}, {19, 20}, {0, 29}, {-19, 20}, {-28, -10}});
-        p.drawLine(QPointF(-13, 0), QPointF(13, 0));
-        break;
-    case 3:
-        p.drawEllipse(QPointF(0, 0), 25, 25);
-        p.drawLine(QPointF(-19, 19), QPointF(19, -19));
-        p.drawLine(QPointF(-22, -9), QPointF(22, 9));
-        break;
-    case 4:
-        p.drawPolyline(QPolygonF{{-30, 21}, {-13, -17}, {0, 9}, {13, -20}, {30, 21}});
-        p.drawLine(QPointF(-30, 28), QPointF(30, 28));
-        break;
-    default:
-        for (int i = 0; i < 3; ++i) p.drawArc(QRectF(-29 + i * 8, -29 + i * 8, 58 - i * 16, 58 - i * 16), 20 * 16, 280 * 16);
-        break;
-    }
-    return art;
-}
-
-QPixmap stationArt(QSize size)
-{
-    QPixmap art(size);
-    art.fill(Qt::transparent);
-    QPainter painter(&art);
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.scale(size.width() / 560., size.height() / 450.);
-    QLinearGradient backdrop(0, 0, 560, 450);
-    backdrop.setColorAt(0, QColor("#17273c"));
-    backdrop.setColorAt(1, QColor("#0a131e"));
-    painter.fillRect(QRectF(0, 0, 560, 450), backdrop);
-    QRadialGradient halo(QPointF(330, 187), 280);
-    halo.setColorAt(0, QColor(71, 220, 207, 89));
-    halo.setColorAt(1, QColor(71, 220, 207, 0));
-    painter.fillRect(QRectF(0, 0, 560, 450), halo);
-    painter.setPen(QPen(QColor("#213b4d"), 1));
-    for (int x = 25; x < 560; x += 35) painter.drawLine(x, 0, x, 450);
-    for (int y = 20; y < 450; y += 35) painter.drawLine(0, y, 560, y);
-    painter.setPen(QPen(QColor("#346071"), 1.2));
-    painter.setBrush(Qt::NoBrush);
-    for (int radius : {107, 136, 166}) painter.drawEllipse(QPointF(315, 191), radius, radius);
-    painter.setPen(QPen(QColor("#66e2d5"), 2));
-    painter.drawArc(QRectF(149, 25, 332, 332), 18 * 16, 80 * 16);
-    painter.drawArc(QRectF(149, 25, 332, 332), 202 * 16, 88 * 16);
-    const std::array<QColor, 3> tiers{QColor("#3a8b92"), QColor("#204b60"), QColor("#132936")};
-    for (int i = 0; i < 3; ++i) {
-        const qreal y = 155 + i * 37;
-        const qreal pad = i * 32;
-        painter.setBrush(tiers[i]);
-        painter.setPen(QPen(QColor("#579da7"), 1.5));
-        painter.drawPolygon(QPolygonF{{315, y - 58}, {414 + pad, y}, {315, y + 58 + i * 10}, {216 - pad, y}});
-        painter.setPen(QPen(QColor("#83eee0"), 1.7));
-        painter.drawLine(QPointF(315, y + 58 + i * 10), QPointF(414 + pad, y));
-    }
-    painter.setPen(QPen(QColor("#a8fff0"), 2));
-    painter.setBrush(QColor("#76dfd4"));
-    painter.drawPolygon(QPolygonF{{315, 72}, {333, 110}, {315, 147}, {297, 110}});
-    painter.drawLine(315, 145, 315, 276);
-    painter.setPen(QPen(QColor("#527c89"), 1));
-    for (int i = 0; i < 7; ++i) {
-        painter.drawLine(QPointF(85 + i * 15, 384), QPointF(125 + i * 15, 356));
-        painter.drawLine(QPointF(395 + i * 15, 402), QPointF(435 + i * 15, 374));
-    }
-    return art;
 }
 
 Arena::Arena(Match &match, std::function<void()> changed, std::function<void()> close, QWidget *parent)
-    : QWidget(parent), match_(match), changed_(std::move(changed))
+    : CityBackdrop(Battle), match_(match), changed_(std::move(changed))
 {
+    if (parent) setParent(parent);
     setFocusPolicy(Qt::StrongFocus);
     auto *root = new QVBoxLayout(this);
-    root->setContentsMargins(26, 18, 26, 16);
-    root->setSpacing(10);
+    root->setContentsMargins(22, 12, 22, 12);
+    root->setSpacing(9);
     auto *toolbar = new QHBoxLayout;
+    auto *mark = new QLabel;
+    mark->setPixmap(relayMark(38));
+    toolbar->addWidget(mark);
+    round_ = new QLabel;
+    round_->setObjectName("brand");
+    toolbar->addWidget(round_);
     banner_ = new QLabel;
-    banner_->setObjectName("sectionTitle");
+    banner_->setTextFormat(Qt::PlainText);
+    banner_->setObjectName("turn");
+    banner_->setAlignment(Qt::AlignCenter);
+    banner_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     auto *leave = new QPushButton("Exit match");
     connect(leave, &QPushButton::clicked, this, std::move(close));
     toolbar->addWidget(banner_, 1);
@@ -193,50 +242,57 @@ Arena::Arena(Match &match, std::function<void()> changed, std::function<void()> 
 
     for (int player = 0; player < 2; ++player) {
         auto *line = new QHBoxLayout;
-        auto *portrait = new QLabel;
-        portrait->setPixmap(cardArt(player + 2, match_.side(player).fighter.faction, QSize(46, 46)));
-        stats_[player] = new QLabel;
-        stats_[player]->setObjectName("playerStats");
-        health_[player] = new QProgressBar;
-        health_[player]->setMaximum(match_.side(player).fighter.maxHealth);
-        health_[player]->setFixedWidth(200);
-        line->addWidget(portrait);
-        line->addWidget(stats_[player], 1);
-        line->addWidget(health_[player]);
-        root->addLayout(line);
-
-        if (player == 0) {
-            hands_[0] = new QHBoxLayout;
-            root->addLayout(hands_[0]);
-        }
-        auto *lane = new QGridLayout;
-        lane->setHorizontalSpacing(3);
+        line->setSpacing(14);
+        players_[player] = new PlayerPanel(match_, player);
+        hands_[player] = new QHBoxLayout;
+        hands_[player]->setSpacing(9);
+        line->addWidget(players_[player], 2);
+        line->addLayout(hands_[player], 10);
+        if (player == 0) root->addLayout(line, 1);
+        auto *lane = new QHBoxLayout;
+        lane->setSpacing(4);
         for (int i = 0; i < laneSize; ++i) {
             auto *cell = new LaneCell([this, player, i](int index) {
-                if (match_.turn() != player || match_.phase() != Phase::Placement) return;
-                selected_ = index;
+                if (match_.turn() != player || match_.phase() != Phase::Placement ||
+                    index < 0 || index >= int(handButtons_.size())) return;
+                choose(index);
                 placeAt(player, i);
             });
             cell->setObjectName("laneCell");
-            cell->setMinimumSize(33, 54);
-            cell->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            cell->setMinimumSize(30, 52);
+            cell->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
             cell->setAccessibleName(QString("Player %1, block %2").arg(player + 1).arg(i + 1));
             connect(cell, &QPushButton::clicked, this, [this, player, i] { placeAt(player, i); });
             cells_[player][i] = cell;
-            lane->addWidget(cell, 0, i);
+            lane->addWidget(cell, 1);
         }
         root->addLayout(lane);
-        if (player == 1) {
-            hands_[1] = new QHBoxLayout;
-            root->addLayout(hands_[1]);
-        }
+        if (player == 1) root->addLayout(line, 1);
     }
 
-    auto *actions = new QHBoxLayout;
+    auto *dock = new QFrame;
+    dock->setObjectName("abilityDock");
+    dock->setFixedHeight(100);
+    auto *actions = new QHBoxLayout(dock);
+    actions->setContentsMargins(13, 8, 13, 8);
+    actions->setSpacing(13);
+    detailIcon_ = new QLabel;
+    detailIcon_->setFixedSize(72, 72);
+    detailIcon_->setAlignment(Qt::AlignCenter);
+    actions->addWidget(detailIcon_);
+    auto *description = new QVBoxLayout;
+    description->setSpacing(1);
+    detailTitle_ = new QLabel;
+    detailTitle_->setObjectName("abilityName");
     detail_ = new QLabel;
-    detail_->setTextFormat(Qt::PlainText);
+    detail_->setObjectName("abilityText");
     detail_->setWordWrap(true);
-    detail_->setMinimumHeight(36);
+    for (auto *line : {detailTitle_, detail_}) {
+        line->setTextFormat(Qt::PlainText);
+        line->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        description->addWidget(line);
+    }
+    actions->addLayout(description, 1);
     spell_ = new QPushButton("Cast selected spell");
     pass_ = new QPushButton("Pass");
     meter_ = new QProgressBar;
@@ -244,18 +300,16 @@ Arena::Arena(Match &match, std::function<void()> changed, std::function<void()> 
     meter_->setFormat("Strike timing · %p%");
     hit_ = new QPushButton("Strike  [Space]");
     hit_->setObjectName("primary");
-    actions->addWidget(detail_, 1);
     actions->addWidget(meter_, 1);
     actions->addWidget(spell_);
     actions->addWidget(pass_);
     actions->addWidget(hit_);
-    root->addLayout(actions);
+    root->addWidget(dock);
     status_ = new QLabel;
     status_->setTextFormat(Qt::PlainText);
-    status_->setWordWrap(true);
     status_->setObjectName("status");
+    status_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     root->addWidget(status_);
-    root->addStretch();
     connect(spell_, &QPushButton::clicked, this, [this] { playSpell(); });
     connect(pass_, &QPushButton::clicked, this, [this] { if (match_.pass()) changed_(); });
     connect(hit_, &QPushButton::clicked, this, [this] { if (strike) strike(meter_->value()); });
@@ -265,25 +319,54 @@ Arena::Arena(Match &match, std::function<void()> changed, std::function<void()> 
     render();
 }
 
+void Arena::preview(const Card &card, int character)
+{
+    detailIcon_->setPixmap(portrait(cardArt(card), QSize(70, 70), factionColor(card.faction)));
+    detailTitle_->setText(QString("%1   /   %2   /   %3").arg(card.name, factions.at(card.faction), effectName(card.effect)));
+    detail_->setText(handDescription(card, character));
+}
+
+void Arena::restorePreview()
+{
+    const auto &self = match_.side(match_.turn());
+    if (selected_ >= 0 && !self.hidden && selected_ < int(self.hand.size())) {
+        preview(self.hand.at(selected_), self.fighter.faction);
+        return;
+    }
+    detailIcon_->setPixmap(relayMark(48));
+    if (match_.phase() == Phase::Strike) {
+        detailTitle_->setText("Strike window");
+        detail_->setText("Hit 75–90% for 12 damage. Other readings of 55% or more deal 5.");
+    } else if (match_.phase() == Phase::Timeline) {
+        detailTitle_->setText("Resolving lanes");
+        detail_->setText("Each column resolves simultaneously. A lethal hit ends the match.");
+    } else {
+        detailTitle_->setText(self.hidden ? "Concealed hand" : "Card abilities");
+        detail_->setText("Hover over a hand card to inspect it. Click or drag to play. Select a placed block to inspect its stats.");
+    }
+}
+
 void Arena::choose(int index)
 {
     selected_ = index;
     refreshSelection();
-    const auto &self = match_.side(match_.turn());
-    detail_->setText(self.hidden ? "Concealed card selected. Choose a block, or cast it if it is a spell."
-                                 : cardText(self.hand.at(index)));
+    restorePreview();
 }
 
 void Arena::showCard(int player, int column)
 {
     const auto &cell = match_.side(player).lane[column];
     if (cell.tile >= 0) {
-        const auto &tile = match_.tile(cell.tile);
-        detail_->setText(cardText(tile.card, match_.boss() && player == 1) +
-                         (cell.broken ? "\nThis block has been broken." : QString()));
+        const auto &card = match_.tile(cell.tile).card;
+        detailTitle_->setText(QString("Lane %1   /   Block %2").arg(player + 1).arg(column + 1));
+        detailIcon_->setPixmap(portrait(cardArt(card), QSize(70, 70), factionColor(card.faction)));
+        detail_->setText(cardText(card, match_.boss() && player == 1) +
+                         (cell.broken ? "   /   Broken block" : QString()));
     } else {
+        detailIcon_->setPixmap(relayMark(46));
+        detailTitle_->setText(QString("Block %1").arg(column + 1));
         detail_->setText(column == match_.side(player).gap ? "Damaged block. Repair or move the gap before placing a card."
-                                                           : QString("Empty block %1").arg(column + 1));
+                                                           : "Empty block");
     }
 }
 
@@ -325,14 +408,57 @@ void Arena::refreshSelection()
     spell_->setEnabled(selected_ >= 0 && (self.hidden || !occupiesLane(self.hand.at(selected_).effect)));
 }
 
+void Arena::drawHand(int player, bool active)
+{
+    auto *hand = hands_[player];
+    while (auto *item = hand->takeAt(0)) {
+        auto *widget = item->widget();
+        if (auto *old = dynamic_cast<HandButton *>(widget)) old->hover = {};
+        widget->hide();
+        widget->deleteLater();
+        delete item;
+    }
+    const auto &side = match_.side(player);
+    if (match_.boss() && player == 1) {
+        auto *hint = new QLabel("The Overseer reinforces two surviving cards each round.\nIndividual block damage is hidden.");
+        hint->setObjectName("turn");
+        hint->setAlignment(Qt::AlignCenter);
+        hint->setWordWrap(true);
+        hand->addWidget(hint);
+        hint->show();
+        return;
+    }
+    const bool hidden = side.hidden || side.fighter.computer;
+    for (int i = 0; i < int(side.hand.size()); ++i) {
+        const auto &card = side.hand[i];
+        auto *button = new HandButton(card, i, active, hidden, side.fighter.faction);
+        if (!hidden) {
+            button->hover = [this, card, character = side.fighter.faction](bool entered) {
+                if (entered) preview(card, character);
+                else restorePreview();
+            };
+        }
+        if (active) {
+            connect(button, &QPushButton::clicked, this, [this, i] { choose(i); });
+            handButtons_.push_back(button);
+        } else if (!hidden) {
+            connect(button, &QPushButton::clicked, this, [this, card, character = side.fighter.faction] {
+                preview(card, character);
+            });
+        }
+        hand->addWidget(button, 1);
+        button->show();
+    }
+}
+
 void Arena::render(bool handsChanged)
 {
     const auto phase = match_.phase();
     const auto &current = match_.side(match_.turn());
     const bool handsActive = phase == Phase::Placement && !current.fighter.computer;
-    banner_->setText(QString("Round %1 / %2     ·     %3").arg(match_.round()).arg(match_.lastRound()).arg(
-        phase == Phase::Timeline ? "Timeline" : phase == Phase::Strike ? "Strike window" : phase == Phase::Finished ?
-        "Match complete" : current.fighter.name + " to play"));
+    round_->setText(QString("ROUND   %1 / %2").arg(match_.round()).arg(match_.lastRound()));
+    banner_->setText(phase == Phase::Timeline ? "Timeline" : phase == Phase::Strike ? "Strike window" :
+                    phase == Phase::Finished ? "Match complete" : current.fighter.name + " to play");
     const bool striking = phase == Phase::Strike;
     meter_->setVisible(striking);
     hit_->setVisible(striking);
@@ -346,85 +472,38 @@ void Arena::render(bool handsChanged)
     if (handsChanged) {
         selected_ = -1;
         handButtons_.clear();
-        detail_->setText(handsActive ? "Select or drag a card onto your lane. Click a placed card to inspect it." : "");
+        restorePreview();
     }
-
     for (int player = 0; player < 2; ++player) {
         const auto &side = match_.side(player);
-        const auto &name = side.fighter.name;
-        stats_[player]->setText(QString("%1   ·   %2     |     Damage %3     |     Plays left %4")
-                               .arg(name, factions.at(side.fighter.faction))
-                               .arg(match_.projectedDamage(player)).arg(turnsPerRound - side.plays));
-        stats_[player]->setTextFormat(Qt::PlainText);
-        health_[player]->setValue(side.hp);
-        health_[player]->setFormat(QString("%1 / %2 HP").arg(side.hp).arg(side.fighter.maxHealth));
+        players_[player]->update();
         for (int column = 0; column < laneSize; ++column) {
             auto *button = cells_[player][column];
             const auto &cell = side.lane[column];
             QString state = "empty";
             QString text = QString::number(column + 1);
-            QString tooltip = text;
             if (column == side.gap) {
                 state = "gap";
                 text = "×\n" + text;
-                tooltip = "Damaged block";
             } else if (cell.tile >= 0) {
                 const auto &tile = match_.tile(cell.tile);
                 state = cell.broken ? "broken" : player == 0 ? "allied" : "opposing";
                 const bool secret = match_.boss() && player == 1;
-                const QString value = tile.card.effect == Effect::Shield ? "S" : cell.broken ? "0" :
+                const QString value = cell.broken ? "0" : tile.card.effect == Effect::Shield ? "S" :
                     secret ? "?" : QString::number(cell.damage);
-                text = QString("%1\n%2").arg(tile.card.power).arg(value);
-                tooltip = cardText(tile.card, secret);
+                text = QString("%1\n%2").arg(cell.broken ? 0 : tile.card.power).arg(value);
             }
             button->setText(text);
-            button->setToolTip(tooltip.toHtmlEscaped());
             const bool cursor = match_.cursor() == column && phase != Phase::Placement;
-            if (button->property("cellState").toString() != state || button->property("cursor").toBool() != cursor) {
+            if (button->property("cellState").toString() != state || button->property("timeline").toBool() != cursor) {
                 button->setProperty("cellState", state);
-                button->setProperty("cursor", cursor);
+                button->setProperty("timeline", cursor);
                 button->style()->unpolish(button);
                 button->style()->polish(button);
+                button->update();
             }
         }
-        if (!handsChanged) continue;
-        auto *hand = hands_[player];
-        clearCards(hand);
-        if (match_.boss() && player == 1) {
-            auto *hint = new QLabel("The Overseer starts each round with a fortified lane.");
-            hand->addWidget(hint);
-            hint->show();
-            continue;
-        }
-        const bool active = handsActive && match_.turn() == player;
-        for (int i = 0; i < int(side.hand.size()); ++i) {
-            const auto &card = side.hand.at(i);
-            auto *button = new HandButton(i, active);
-            button->setObjectName("handCard");
-            button->setCheckable(active);
-            button->setMinimumHeight(64);
-            const bool hidden = side.hidden || side.fighter.computer;
-            const auto span = occupiesLane(card.effect)
-                ? (card.length == 1 ? QString("1 block") : QString("%1 blocks").arg(card.length))
-                : QString("Instant");
-            button->setText(hidden ? QString("Card %1").arg(i + 1) :
-                                     QString("%1\n%2 · %3").arg(card.name, effectName(card.effect), span));
-            if (!hidden) {
-                button->setIcon(QIcon(cardArt(card.art, card.faction, QSize(40, 40))));
-                button->setIconSize(QSize(40, 40));
-                button->setToolTip(cardText(card).toHtmlEscaped());
-            }
-            if (active) {
-                connect(button, &QPushButton::clicked, this, [this, i] { choose(i); });
-                handButtons_.push_back(button);
-            } else {
-                connect(button, &QPushButton::clicked, this, [this, card, hidden] {
-                    detail_->setText(hidden ? "This hand is concealed." : cardText(card));
-                });
-            }
-            hand->addWidget(button, 1);
-            button->show();
-        }
+        if (handsChanged) drawHand(player, handsActive && match_.turn() == player);
     }
     refreshSelection();
 }

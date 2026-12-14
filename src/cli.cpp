@@ -327,7 +327,7 @@ Card Terminal::cardForm(Card c)
     c.price = integer("Price:", 1, 100000);
     c.unlock = integer("Minimum level for upgrade:", 1, 100);
     c.upgrade = integer("Base upgrade price:", 1, 100000);
-    c.art = integer("Artwork 1 diamond, 2 rails, 3 shield, 4 orbit, 5 peaks, 6 rings:", 1, 6) - 1;
+    c.art = integer("Character portrait (1–6):", 1, 6) - 1;
     return c;
 }
 

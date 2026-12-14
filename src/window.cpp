@@ -16,6 +16,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QPainter>
+#include <QPainterPath>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QScrollArea>
@@ -171,11 +173,72 @@ QString receiptText(const Player &player, const Reward &reward)
 }
 }
 
+namespace {
+class MenuButton : public QPushButton {
+public:
+    MenuButton(const QString &name, const QPixmap &picture, const QColor &accent)
+        : QPushButton(name), picture_(picture), accent_(accent)
+    {
+        setMinimumHeight(98);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+        setCursor(Qt::PointingHandCursor);
+    }
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+        QPainterPath clip;
+        clip.addRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 10, 10);
+        p.setClipPath(clip);
+        p.fillRect(rect(), QColor("#101124"));
+        cover(p, QRectF(width() * .42, 0, width() * .58, height()), picture_);
+        QLinearGradient shade(0, 0, width(), 0);
+        shade.setColorAt(.38, QColor("#101124"));
+        shade.setColorAt(.86, QColor(22, 16, 43, underMouse() ? 5 : 63));
+        p.fillRect(rect(), shade);
+        const int center = height() / 2;
+        p.fillRect(1, center - 21, 4, 42, accent_);
+        p.setPen(isDown() ? accent_ : Qt::white);
+        auto font = p.font();
+        font.setPixelSize(22);
+        font.setBold(true);
+        p.setFont(font);
+        p.drawText(rect().adjusted(25, 0, -8, 0), Qt::AlignVCenter | Qt::AlignLeft, text());
+        p.setClipping(false);
+        p.setPen(QPen(underMouse() || hasFocus() ? accent_ : QColor("#454164"), 1.5));
+        p.drawPath(clip);
+    }
+private:
+    QPixmap picture_;
+    QColor accent_;
+};
+
+void characterPreview(QBoxLayout *row, QComboBox *selector)
+{
+    auto *column = new QVBoxLayout;
+    auto *preview = new QLabel;
+    auto *effect = label({}, "status");
+    effect->setAlignment(Qt::AlignCenter);
+    const auto refresh = [=] {
+        const int faction = selector->currentIndex();
+        preview->setPixmap(portrait(heroArt(faction), QSize(160, 160), factionColor(faction)));
+        effect->setText(QString("%1\n+4 matching attack DMG").arg(factions[faction]));
+    };
+    QObject::connect(selector, &QComboBox::currentIndexChanged, preview, refresh);
+    refresh();
+    column->addWidget(preview, 0, Qt::AlignHCenter);
+    column->addWidget(effect);
+    row->addLayout(column, 1);
+}
+}
+
 Window::Window(Store &store) : store_(store)
 {
     setWindowTitle("Circuit Relay");
     setMinimumSize(900, 690);
-    resize(1180, 780);
+    resize(1240, 800);
+    setWindowIcon(QIcon(relayMark(96)));
     connect(&clock_, &QTimer::timeout, this, [this] { guarded([this] { tick(); }); });
     applySettings();
     showWelcome();
@@ -206,21 +269,29 @@ void Window::closeEvent(QCloseEvent *event)
 void Window::applySettings()
 {
     const bool plum = settings_.value("theme", 0).toInt() == 1;
-    const QString bg = plum ? "#191526" : "#101924";
-    const QString panelColor = plum ? "#261f33" : "#162333";
-    const QString raised = plum ? "#30263f" : "#1d2d40";
-    const QString border = plum ? "#514264" : "#33485c";
-    const QString accent = plum ? "#ffc287" : "#75e3d5";
+    const QString bg = plum ? "#1b1025" : "#0a0c1a";
+    const QString panelColor = plum ? "#251930" : "#11132a";
+    const QString raised = plum ? "#32203f" : "#191d37";
+    const QString border = plum ? "#734371" : "#383b5f";
+    const QString accent = plum ? "#ffae6c" : "#52eee6";
     setStyleSheet(QString(R"(
         QWidget {background:%1; color:#e4edf5; font-family:"Inter","Segoe UI","DejaVu Sans"; font-size:14px;}
         QDialog {background:%1;}
         QLabel, QCheckBox {background:transparent;}
         QLabel#brand {color:%5; font-size:17px; font-weight:750;}
-        QLabel#heroTitle {font-size:61px; font-weight:800; color:#f1f7fa;}
+        QLabel#heroTitle, QLabel#heroSecond {font-size:81px; font-style:italic; font-weight:900; color:#fafcff;}
+        QLabel#heroSecond {color:%5;}
+        QLabel#turn {font-size:19px; font-weight:750;}
+        QLabel#abilityName {font-size:16px; font-weight:750; color:%5;}
+        QLabel#abilityText {font-size:13px; color:#e4e6f4;}
+        QFrame#abilityDock {background:%2; border:1px solid %4; border-radius:10px;}
+        QLabel#shopName {font-size:21px; font-weight:750; color:white;}
+        QLabel#status {font-size:13px;}
+        QFrame#shopPreview {background:%2; border:1px solid %4; border-radius:10px;}
+        QComboBox QAbstractItemView {background:%2; color:#f6f7ff; selection-background-color:#393c66;}
         QLabel#sectionTitle {font-size:28px; font-weight:750;}
         QLabel#muted {color:#b4c3d4; font-size:15px;}
         QLabel#status {color:%5; font-weight:650;}
-        QLabel#playerStats {font-weight:680; font-size:13px;}
         QFrame#panel {background:%2; border:1px solid %4; border-radius:14px;}
         QPushButton, QComboBox, QLineEdit, QSpinBox {background:%3; border:1px solid %4; border-radius:8px;
             padding:8px 11px; min-height:20px; selection-background-color:#335766;}
@@ -231,20 +302,20 @@ void Window::applySettings()
         QPushButton#primary {background:%5; color:#12222d; border-color:%5; font-weight:800;}
         QPushButton#primary:hover {background:#d2f6ec;}
         QPushButton#primary:disabled {background:%3; border-color:%4; color:#788a9d;}
-        QPushButton#menuTile {text-align:left; padding:17px; min-height:44px; font-size:17px;}
+        QPushButton[launch=true] {font-size:17px; min-height:32px; border-radius:6px; font-weight:750;}
         QPushButton#handCard {font-size:11px; padding:5px; background:%2;}
         QPushButton#handCard:checked {border:2px solid %5; background:%3;}
-        QPushButton#laneCell {font-size:11px; padding:0px; border-radius:5px; min-height:52px;}
+        QPushButton#laneCell {font-size:13px; color:#aab5d7; padding:0px; border-radius:5px; min-height:52px;}
         QPushButton#laneCell[cellState=gap] {background:#2c2230; color:#f796a7; border-color:#694454;}
-        QPushButton#laneCell[cellState=allied] {background:#1b4549; color:#bcffef; border-color:#488783;}
-        QPushButton#laneCell[cellState=opposing] {background:#47354d; color:#f8daff; border-color:#765b89;}
+        QPushButton#laneCell[cellState=allied] {background:#103846; color:#7ffff5; border-color:#30d3da;}
+        QPushButton#laneCell[cellState=opposing] {background:#401c3e; color:#ffb3da; border-color:#ff529b;}
         QPushButton#laneCell[cellState=broken] {background:#302e3a; color:#abb2bf;}
-        QPushButton#laneCell[cursor=true] {border:2px solid #fff3a7; color:#fff3a7;}
+        QPushButton#laneCell[timeline=true] {border:2px solid #fff3a7; color:#fff3a7;}
         QProgressBar {background:%3; border:1px solid %4; border-radius:7px; color:#f5fbff;
             min-height:22px; text-align:center; font-size:12px; font-weight:750;}
         QProgressBar::chunk {background:#397c78; border-radius:6px;}
         QTableWidget {background:%2; alternate-background-color:%3; gridline-color:%4;
-            selection-background-color:#296465; selection-color:white; border:1px solid %4;}
+            selection-background-color:#264265; selection-color:white; border:1px solid %4;}
         QHeaderView::section {background:%3; padding:8px; border:1px solid %4; font-weight:750;}
         QToolTip {color:#e4edf5; background:#172a38; border:1px solid #587888;}
     )").arg(bg, panelColor, raised, border, accent));
@@ -257,13 +328,18 @@ QVBoxLayout *Window::page(const QString &title, const QString &detail, std::func
 {
     auto *old = takeCentralWidget();
     if (old) { old->hide(); old->deleteLater(); }
-    page_ = new QWidget;
+    page_ = new CityBackdrop(title.isEmpty() ? CityBackdrop::Title : CityBackdrop::Menu);
+    page_->setProperty("plum", settings_.value("theme", 0).toInt() == 1);
     setCentralWidget(page_);
     auto *root = new QVBoxLayout(page_);
     root->setContentsMargins(34, 24, 34, 22);
     root->setSpacing(15);
     auto *toolbar = new QHBoxLayout;
-    toolbar->addWidget(label("CIRCUIT RELAY", "brand"), 1);
+    auto *mark = label({});
+    mark->setPixmap(relayMark(44));
+    toolbar->addWidget(mark);
+    if (!title.isEmpty()) toolbar->addWidget(label("CIRCUIT RELAY", "brand"), 1);
+    else toolbar->addStretch();
     if (back) toolbar->addWidget(action("Back", this, std::move(back)));
     root->addLayout(toolbar);
     if (!title.isEmpty()) root->addWidget(label(title, "sectionTitle"));
@@ -293,26 +369,27 @@ void Window::showWelcome()
 {
     user_.clear();
     auto *root = page({});
-    auto *layout = new QHBoxLayout;
-    layout->setSpacing(28);
-    auto *left = new QVBoxLayout;
-    left->addStretch();
-    left->addWidget(label("Circuit\nRelay", "heroTitle"));
-    left->addWidget(label("A turn-based card duel across two 21-block lanes.", "muted"));
-    left->addSpacing(14);
-    left->addWidget(action("Log in", this, [this] { showLogin(); }, true));
-    left->addWidget(action("Create account", this, [this] { showRegistration(); }));
-    left->addStretch();
-    layout->addLayout(left, 4);
-    auto *art = new QLabel;
-    art->setPixmap(stationArt(QSize(560, 450)));
-    art->setAlignment(Qt::AlignCenter);
-    art->setAccessibleName("Illustration of the relay station");
-    art->setScaledContents(true);
-    art->setMinimumSize(410, 340);
-    art->setMaximumSize(640, 500);
-    layout->addWidget(art, 6, Qt::AlignVCenter);
-    root->addLayout(layout, 1);
+    root->setContentsMargins(60, 32, 30, 40);
+    root->addStretch(3);
+    auto *title = label("CIRCUIT", "heroTitle");
+    auto *second = label("RELAY", "heroSecond");
+    for (auto *line : {title, second}) {
+        line->setFixedHeight(92);
+        line->setWordWrap(false);
+        root->addWidget(line, 0, Qt::AlignLeft);
+        root->addSpacing(-30);
+    }
+    root->addSpacing(12);
+    root->addWidget(label("A turn-based card duel across 21 blocks.", "muted"));
+    root->addSpacing(9);
+    auto *login = action("Log in", this, [this] { showLogin(); }, true);
+    auto *signup = action("Create account", this, [this] { showRegistration(); });
+    for (auto *button : {login, signup}) {
+        button->setFixedWidth(305);
+        button->setProperty("launch", true);
+        root->addWidget(button, 0, Qt::AlignLeft);
+    }
+    root->addStretch(5);
 }
 
 void Window::showLogin()
@@ -442,13 +519,15 @@ void Window::showHome(const QString &message)
         [this]{ showModes(); }, [this]{ showShop(); }, [this]{ showDeck(); },
         [this]{ showHistory(); }, [this]{ showProfile(); }, [this]{ showSettings(); }
     };
+    const auto stock = initialCards();
+    const int artIds[]{0, 19, 8, 13, 5, 23};
     for (int i = 0; i < int(names.size()); ++i) {
-        auto *button = action(names[i], this, routes[i]);
-        button->setObjectName("menuTile");
+        const auto &card = stock.at(artIds[i]);
+        auto *button = new MenuButton(names[i], cardArt(card), factionColor(card.faction));
+        connect(button, &QPushButton::clicked, this, routes[i]);
         grid->addWidget(button, i / 2, i % 2);
     }
-    root->addLayout(grid);
-    root->addStretch();
+    root->addLayout(grid, 1);
     root->addWidget(action("Log out", this, [this] { showWelcome(); }), 0, Qt::AlignLeft);
 }
 
@@ -493,15 +572,8 @@ void Window::localSetup(bool wager)
     auto *b = choice(form, second.nickname, factionNames());
     b->setCurrentIndex(1);
     auto *previews = new QHBoxLayout;
-    for (auto *selector : {a, b}) {
-        auto *preview = new QLabel;
-        const auto update = [preview, selector] {
-            preview->setPixmap(cardArt(selector->currentIndex(), selector->currentIndex(), QSize(95, 95)));
-        };
-        update();
-        connect(selector, &QComboBox::currentIndexChanged, preview, update);
-        previews->addWidget(preview, 1, Qt::AlignHCenter);
-    }
+    characterPreview(previews, a);
+    characterPreview(previews, b);
     layout->addLayout(previews);
     auto *stake = wager ? integer(form, "Coins per player", 1, 1000000, 25) : nullptr;
     if (wager) layout->addWidget(label(QString("%1 has %2 coins · %3 has %4 coins")
@@ -526,12 +598,16 @@ void Window::showCampaign()
     for (int i = 0; i < int(stages.size()); ++i) {
         auto *stageBox = new QVBoxLayout;
         auto *icon = new QLabel;
-        icon->setPixmap(cardArt(i, i % 4, QSize(65, 65)));
+        const bool current = i + 1 == player.stage;
+        const QColor edge = current ? QColor("#53fcec") : QColor("#575879");
+        icon->setPixmap(portrait(heroArt(i % 4, i == 4), QSize(132, 176), edge));
         stageBox->addWidget(icon, 0, Qt::AlignHCenter);
         auto *title = label(QString("%1. %2").arg(i + 1).arg(stages[i]));
         title->setAlignment(Qt::AlignCenter);
         stageBox->addWidget(title);
-        auto *state = label(player.stage > i + 1 ? "Cleared" : player.stage == i + 1 ? "Current stage" : "Locked", "muted");
+        const auto status = player.stage == 0 && i == 0 ? "Ready" : player.stage > i + 1 ?
+            "Cleared" : player.stage == i + 1 ? "Current stage" : "Locked";
+        auto *state = label(status, "muted");
         state->setAlignment(Qt::AlignCenter);
         stageBox->addWidget(state);
         map->addLayout(stageBox, 1);
@@ -547,6 +623,7 @@ void Window::showCampaign()
         auto *layout = dialogLayout(dialog, "Choose your character");
         auto *form = formOn(layout);
         auto *character = choice(form, "Character", factionNames());
+        characterPreview(layout, character);
         if (player.stage > 0) layout->addWidget(label("Starting a new campaign replaces this checkpoint.", "muted"));
         auto *error = label({}, "status");
         layout->addWidget(error);
@@ -566,53 +643,86 @@ void Window::showShop()
     auto *root = page("Cards & shop", {}, [this] { showHome(); });
     auto *balance = label({}, "status");
     root->addWidget(balance);
-    auto *t = table(root, {"Card", "State", "Faction", "Effect", "Blocks", "Power", "Damage / heal", "Cost"});
-    auto *detail = label("Select a card to view its effect.", "muted");
-    root->addWidget(detail);
-    auto *toolbar = new QHBoxLayout;
+    auto *content = new QHBoxLayout;
+    root->addLayout(content, 1);
+    auto *list = new QVBoxLayout;
+    content->addLayout(list, 1);
+    auto *t = table(list, {"Card", "State", "Faction", "Effect", "Cost"});
+    t->verticalHeader()->setDefaultSectionSize(58);
+    t->setIconSize(QSize(46, 46));
+    t->setShowGrid(false);
+    t->horizontalHeader()->setStretchLastSection(false);
+    t->horizontalHeader()->setMinimumSectionSize(90);
+    t->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    t->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
+    auto *frame = new QFrame;
+    frame->setObjectName("shopPreview");
+    frame->setFixedWidth(306);
+    auto *side = new QVBoxLayout(frame);
+    side->setContentsMargins(16, 14, 16, 14);
+    side->setSpacing(9);
+    content->addWidget(frame);
+    auto *picture = label({});
+    auto *cardName = label({}, "shopName");
+    auto *detail = label({});
+    auto *nextLevel = label({}, "status");
+    side->addWidget(picture, 0, Qt::AlignCenter);
+    side->addWidget(cardName);
+    side->addWidget(detail);
+    side->addWidget(nextLevel);
+    side->addStretch();
     auto *buy = new QPushButton("Buy selected card");
     auto *upgrade = new QPushButton("Upgrade selected card");
-    auto *deck = action("Edit deck", this, [this] { showDeck(); });
-    toolbar->addWidget(buy);
-    toolbar->addWidget(upgrade);
-    toolbar->addStretch();
-    toolbar->addWidget(deck);
-    root->addLayout(toolbar);
+    buy->setObjectName("primary");
+    upgrade->setObjectName("primary");
+    auto *preview = action("Preview card sound", this, [=] {
+        const int id = selectedCard(t);
+        if (id) audio_.playCard(store_.card(id));
+    });
+    side->addWidget(preview);
+    side->addWidget(buy);
+    side->addWidget(upgrade);
+    side->addWidget(action("Edit deck", this, [this] { showDeck(); }));
     const auto select = [=] {
         const int id = selectedCard(t);
-        buy->setEnabled(false);
-        upgrade->setEnabled(false);
-        if (!id) { detail->setText("Select a card to view its effect."); return; }
+        if (!id) return;
         const auto c = store_.card(id);
         const int level = store_.ownedLevel(user_, id);
-        QString info = cardText(withLevel(c, level));
-        if (!level) buy->setEnabled(true);
-        if (level && level < maxCardLevel && (c.effect == Effect::Strike || c.effect == Effect::Heal)) {
+        const auto actual = withLevel(c, level);
+        picture->setPixmap(portrait(cardArt(c), QSize(262, 186), factionColor(c.faction)));
+        cardName->setText(c.name);
+        detail->setText(factions[c.faction] + "   /   " + effectName(c.effect) + "\n" + handDescription(actual, -1));
+        const bool canUpgrade = level && level < maxCardLevel && (c.effect == Effect::Strike || c.effect == Effect::Heal);
+        buy->setVisible(!level);
+        upgrade->setVisible(canUpgrade);
+        nextLevel->setVisible(canUpgrade || !level);
+        if (!level) nextLevel->setText(QString("Unlock for %1 coins").arg(c.price));
+        if (canUpgrade) {
             const auto next = withLevel(c, level + 1);
-            info += QString("\nNext level · Power %1 · Damage / heal %2 · %3 coins · requires player level %4")
-                .arg(next.power).arg(next.damage).arg(upgradePrice(c, level)).arg(requiredLevel(c, level));
-            upgrade->setEnabled(true);
+            const auto improvement = c.effect == Effect::Heal ? QString("+%1 HP").arg(next.damage) :
+                QString("%1 power, %2 damage").arg(next.power).arg(next.damage);
+            nextLevel->setText(QString("Next level · %1\n%2 coins · requires player level %3")
+                .arg(improvement).arg(upgradePrice(c, level)).arg(requiredLevel(c, level)));
         }
-        detail->setText(info);
     };
     const auto refresh = [=] {
         const int previous = selectedCard(t);
+        const QSignalBlocker block(t);
         t->setRowCount(0);
         const auto player = store_.player(user_);
         balance->setText(QString("%1 coins · Player level %2").arg(player.coins).arg(player.level));
+        int selected = 0;
         for (const auto &card : store_.catalog()) {
             if (isPhaseOneSpell(card.effect)) continue;
             const int level = player.owned.value(QString::number(card.id)).toInt();
-            const auto actual = withLevel(card, level);
             const auto cost = level == 0 ? QString::number(card.price) : level < maxCardLevel &&
                 (card.effect == Effect::Strike || card.effect == Effect::Heal) ? QString::number(upgradePrice(card, level)) : "—";
             addRow(t, {card.name, level ? QString("Level %1").arg(level) : "Locked", factions[card.faction],
-                      effectName(card.effect), occupiesLane(card.effect) ? QString::number(actual.length) : "—",
-                      QString::number(actual.power),
-                      QString::number(actual.damage), cost}, card.id);
-            t->item(t->rowCount() - 1, 0)->setIcon(QIcon(cardArt(card.art, card.faction, QSize(30, 30))));
-            if (card.id == previous) t->selectRow(t->rowCount() - 1);
+                       effectName(card.effect), cost}, card.id);
+            t->item(t->rowCount() - 1, 0)->setIcon(QIcon(portrait(cardArt(card), QSize(46, 46), factionColor(card.faction))));
+            if (card.id == previous) selected = t->rowCount() - 1;
         }
+        t->selectRow(selected);
         select();
     };
     connect(t, &QTableWidget::itemSelectionChanged, this, select);
@@ -630,6 +740,8 @@ void Window::showDeck()
     const auto p = store_.player(user_);
     auto *root = page("Edit deck", "Select 20 unlocked cards, including at least 11 attacks.", [this] { showHome(); });
     auto *t = table(root, {"Use", "Card", "Effect", "Level"});
+    t->setIconSize(QSize(36, 36));
+    t->verticalHeader()->setDefaultSectionSize(46);
     const auto current = store_.fighter(user_, p.faction, false);
     std::vector<int> active;
     for (const auto &c : current.deck) active.push_back(c.id);
@@ -637,6 +749,7 @@ void Window::showDeck()
         const int level = p.owned.value(QString::number(c.id)).toInt();
         if (!level || isPhaseOneSpell(c.effect)) continue;
         addRow(t, {"", c.name, effectName(c.effect), QString::number(level)}, c.id);
+        t->item(t->rowCount() - 1, 1)->setIcon(QIcon(cardArt(c)));
         auto *cell = t->item(t->rowCount() - 1, 0);
         cell->setFlags(cell->flags() | Qt::ItemIsUserCheckable);
         cell->setCheckState(std::find(active.begin(), active.end(), c.id) != active.end() ? Qt::Checked : Qt::Unchecked);
@@ -812,9 +925,12 @@ void Window::showAdmin()
 {
     auto *root = page("Catalogue administration", {}, [this] { showWelcome(); });
     auto *t = table(root, {"Card", "Faction", "Type", "Power", "Duration", "Damage", "Price"});
-    for (const auto &c : store_.catalog())
+    t->setIconSize(QSize(32, 32));
+    for (const auto &c : store_.catalog()) {
         addRow(t, {c.name, factions[c.faction], effectName(c.effect), QString::number(c.power), QString::number(c.length),
             QString::number(c.damage), QString::number(c.price)}, c.id);
+        t->item(t->rowCount() - 1, 0)->setIcon(QIcon(cardArt(c)));
+    }
     auto *tools = new QHBoxLayout;
     tools->addWidget(action("Add card", this, [this] { editCard(0); }, true));
     tools->addWidget(action("Edit selected", this, [this, t] { if (selectedCard(t)) editCard(selectedCard(t)); }));
@@ -852,11 +968,16 @@ void Window::editCard(int id)
     auto *price = integer(form, "Price", 1, 100000, c.price);
     auto *unlock = integer(form, "Player level for upgrade", 1, 100, c.unlock);
     auto *upgrade = integer(form, "Base upgrade cost", 1, 100000, c.upgrade);
-    auto *art = choice(form, "Artwork", {"Diamond", "Tracks", "Shield", "Orbit", "Peaks", "Rings"});
+    auto *art = choice(form, "Artwork", {"Portrait 1", "Portrait 2", "Portrait 3", "Portrait 4", "Portrait 5", "Portrait 6"});
     art->setCurrentIndex(c.art);
     auto *preview = new QLabel;
     layout->addWidget(preview, 0, Qt::AlignHCenter);
-    const auto update = [=] { preview->setPixmap(cardArt(art->currentIndex(), faction->currentIndex(), QSize(82, 82))); };
+    const auto update = [=] {
+        Card candidate = c;
+        candidate.art = art->currentIndex();
+        candidate.faction = faction->currentIndex();
+        preview->setPixmap(portrait(cardArt(candidate), QSize(96, 96), factionColor(candidate.faction)));
+    };
     connect(faction, &QComboBox::currentIndexChanged, preview, update);
     connect(art, &QComboBox::currentIndexChanged, preview, update);
     update();
@@ -895,10 +1016,8 @@ void Window::beginMatch(const QString &opponent, int firstFaction, int secondFac
     auto *old = takeCentralWidget();
     if (old) { old->hide(); old->deleteLater(); }
     notice_ = nullptr;
-    arena_ = new Arena(*match_, [this] {
-        audio_.hit();
-        guarded([this] { afterMove(); });
-    }, [this] { guarded([this] { leaveMatch(); }); });
+    arena_ = new Arena(*match_, [this] { guarded([this] { placementComplete(); }); },
+                       [this] { guarded([this] { leaveMatch(); }); });
     arena_->strike = [this](int value) { guarded([&] {
         match_->resolveStrike(value);
         audio_.hit();
@@ -906,6 +1025,12 @@ void Window::beginMatch(const QString &opponent, int firstFaction, int secondFac
     }); };
     setCentralWidget(arena_);
     arena_->setFocus();
+    afterMove();
+}
+
+void Window::placementComplete()
+{
+    if (match_->lastPlay()) audio_.playCard(*match_->lastPlay());
     afterMove();
 }
 
@@ -939,7 +1064,7 @@ void Window::tick()
     const auto previous = match_->phase();
     if (previous == Phase::Placement) {
         match_->computerMove();
-        afterMove();
+        placementComplete();
     } else if (previous == Phase::Timeline) {
         match_->stepTimeline();
         if (match_->phase() == previous) arena_->render(false);

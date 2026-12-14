@@ -1,0 +1,7 @@
+<RCC>
+    <qresource prefix="/art">
+        <file>crew-a.jpg</file>
+        <file>crew-b.jpg</file>
+        <file>skyline.jpg</file>
+    </qresource>
+</RCC>

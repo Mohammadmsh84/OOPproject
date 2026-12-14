@@ -1,4 +1,6 @@
 /build*/
+/cmake-build-*/
+/.idea/
 /CMakeUserPresets.json
 *.user
 /players.json*

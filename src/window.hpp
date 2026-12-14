@@ -55,6 +55,7 @@ private:
     void localSetup(bool wager);
     void beginMatch(const QString &opponent, int firstFaction, int secondFaction, int amount, int stage);
     void afterMove();
+    void placementComplete();
     void tick();
     void settle();
     void leaveMatch();

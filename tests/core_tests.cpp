@@ -66,12 +66,14 @@ void boardAndCombat()
     const int first = game.turn();
     check(game.side(0).hand.size() == 5 && game.side(1).hand.size() == 5, "Starts with five cards");
     check(!game.play({0, -1, -1}) && game.turn() == first, "Invalid placement does not consume the turn");
+    check(!game.lastPlay(), "Rejected placements produce no sound event");
 
     int col = 0;
     for (; col < 19; ++col)
         if ((game.side(0).gap < col || game.side(0).gap >= col + 3) &&
             (game.side(1).gap < col || game.side(1).gap >= col + 3)) break;
     check(game.play({0, col, -1}), "First placement fits");
+    check(game.lastPlay() && game.lastPlay()->id == (first == 0 ? 1 : 2), "Sound event uses the played card before the refill");
     check(game.projectedDamage(first) == (first == 0 ? 14 : 25), "Faction bonus and damage split");
     check(game.play({0, col, -1}), "Opposing placement fits");
     check(game.projectedDamage(0) == 0 && game.projectedDamage(1) == 25, "All weaker opposing blocks break");
@@ -109,6 +111,7 @@ void spellsAndMeter()
         const int gapA = game.side(0).gap;
         const int gapB = game.side(1).gap;
         check(game.play({0, -1, 1}), "Special plays without taking board space");
+        check(game.lastPlay() && game.lastPlay()->effect == effect, "Instant spell reports its own sound event");
         if (effect == Effect::Shift) check(gapA != game.side(0).gap && gapB != game.side(1).gap, "Shift moves both gaps");
         if (effect == Effect::Repair) check(game.side(0).gap < 0 && game.side(1).gap < 0, "Repair clears both gaps");
         if (effect == Effect::Shorten) check(game.lastRound() == 3, "Shorten removes one future round");
@@ -130,7 +133,10 @@ void spellsAndMeter()
     auto first = fighter("A", weak, 200, true);
     auto second = fighter("B", weak, 200, true);
     Match meter(first, second, false, true, 14);
-    while (meter.phase() == Phase::Placement) meter.computerMove();
+    while (meter.phase() == Phase::Placement) {
+        meter.computerMove();
+        check(meter.lastPlay() && meter.lastPlay()->id == weak.id, "AI plays report the card sound");
+    }
     while (meter.phase() == Phase::Timeline) meter.stepTimeline();
     check(meter.phase() == Phase::Strike, "A completed timeline opens strike timing");
     const int victim = 1 - meter.strikePlayer();
@@ -147,6 +153,7 @@ void spellsAndMeter()
     std::vector<std::pair<int, int>> powers;
     for (int i : {1, 5, 9, 13, 17}) powers.push_back({lane[i].tile, boss.tile(lane[i].tile).card.power});
     boss.computerMove();
+    check(!boss.lastPlay(), "Boss reinforcement does not replay a card sound");
     check(std::count_if(powers.begin(), powers.end(), [&](auto entry) {
         return boss.tile(entry.first).card.power > entry.second;
     }) == 2, "Boss reinforces two survivor cards on its first turn");

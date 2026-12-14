@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cards.hpp"
+#include <optional>
 #include <random>
 
 namespace relay {
@@ -68,6 +69,7 @@ public:
     bool boss() const { return boss_; }
     int strikePlayer() const { return strikePlayer_; }
     const QString &message() const { return message_; }
+    const std::optional<Card> &lastPlay() const { return lastPlay_; }
 
     int projectedDamage(int player) const;
     QString rejection(Move move) const;
@@ -95,6 +97,7 @@ private:
     bool boss_;
     bool enableStrike_;
     QString message_;
+    std::optional<Card> lastPlay_;
 
     int random(int upper);
     void resetRound();

@@ -123,6 +123,7 @@ std::vector<Move> Match::legalMoves() const
 
 bool Match::play(Move move)
 {
+    lastPlay_.reset();
     const QString error = rejection(move);
     if (!error.isEmpty()) {
         message_ = error;
@@ -130,6 +131,7 @@ bool Match::play(Move move)
     }
     auto &self = sides_[turn_];
     Card card = self.hand.at(move.hand);
+    lastPlay_ = card;
     const Card copied = card.effect == Effect::Copy ? self.hand.at(move.target) : Card{};
     const QString cardName = self.hidden ? "a concealed card" : card.name;
     message_ = self.fighter.name + " played " + cardName;
@@ -155,6 +157,7 @@ bool Match::play(Move move)
 
 bool Match::pass()
 {
+    lastPlay_.reset();
     if (phase_ != Phase::Placement || !legalMoves().empty()) return false;
     message_ = side(turn_).fighter.name + " has no legal placement or spell.";
     finishTurn();
@@ -408,6 +411,7 @@ double Match::score(Move move) const
 
 void Match::computerMove()
 {
+    lastPlay_.reset();
     if (phase_ != Phase::Placement || !side(turn_).fighter.computer) return;
     if (boss_ && turn_ == 1) {
         message_ = "The Overseer holds its line.";
